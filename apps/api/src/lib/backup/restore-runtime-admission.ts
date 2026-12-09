@@ -200,6 +200,8 @@ const COLUMNS = [
 	"destinationInstallationId",
 ] as const;
 const quoted = (column: string) => `"${column}"`;
+/** Longest a SQLite admission read proof waits out writer contention. */
+export const SQLITE_ADMISSION_READ_WAIT_MS = 2000;
 
 async function readPostgresRuntimeRecord(client: Client): Promise<Readonly<RestoreRuntimeRecord>> {
 	// Prisma's timestamp(3) is a UTC wall-clock value. Do not apply node-pg's
@@ -551,7 +553,13 @@ async function sqliteBackend(
 			validateSqliteBinding: (record) => assertSqliteRestoreRuntimeBindingRecord(storage, record),
 			ownerBackendPid: null,
 			read: async () => {
-				const deadline = performance.now() + 100;
+				// Fork change: busy single-file installs (library sync, Plex
+				// inventory, Tautulli refresh) routinely hold the writer longer
+				// than 100 ms, which refused whole scheduler jobs as "admission
+				// unavailable". Wait up to SQLITE_ADMISSION_READ_WAIT_MS with a
+				// gentle backoff instead.
+				const deadline = performance.now() + SQLITE_ADMISSION_READ_WAIT_MS;
+				let pause = 5;
 				for (;;) {
 					try {
 						return await transaction();
@@ -562,7 +570,8 @@ async function sqliteBackend(
 						// The failed proof has closed its main-file handle and SHARED
 						// participant before yielding. Retry only a fresh read proof,
 						// never a callback, control write or disproved native owner.
-						await delay(Math.min(5, remaining));
+						await delay(Math.min(pause, remaining));
+						pause = Math.min(pause * 2, 50);
 						if (performance.now() >= deadline) throw error;
 					}
 				}

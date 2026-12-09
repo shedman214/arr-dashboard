@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
-import { assertRestoreRuntimeOperation, openRestoreRuntime } from "../restore-runtime-admission.js";
+import {
+	SQLITE_ADMISSION_READ_WAIT_MS,
+	assertRestoreRuntimeOperation,
+	openRestoreRuntime,
+} from "../restore-runtime-admission.js";
 import { readSqliteRuntimeControlCreateSql } from "../runtime-schema-registry.js";
 
 async function fixture(mode: "DELETE" | "WAL" = "DELETE") {
@@ -114,8 +118,8 @@ describe("native SQLite read-proof contention recovery", () => {
 				statusCode: 503,
 			});
 			const elapsed = performance.now() - started;
-			expect(elapsed).toBeGreaterThanOrEqual(90);
-			expect(elapsed).toBeLessThan(1000);
+			expect(elapsed).toBeGreaterThanOrEqual(SQLITE_ADMISSION_READ_WAIT_MS - 50);
+			expect(elapsed).toBeLessThan(SQLITE_ADMISSION_READ_WAIT_MS + 2000);
 			expect(calls).toBe(0);
 			expect(f.losses).toEqual([]);
 			f.writer.exec("ROLLBACK");
@@ -123,7 +127,7 @@ describe("native SQLite read-proof contention recovery", () => {
 		} finally {
 			await f.close();
 		}
-	});
+	}, 15000);
 
 	it.each([10, 150])(
 		"revalidates a changed runtime record after a %ims wait and remains permanently fenced",
